@@ -1,0 +1,1 @@
+- Enabled the iSCSI Boot Firmware Table driver (`CONFIG_ISCSI_IBFT`) in the arm64 kernel, as on amd64. `/sys/firmware/ibft` is now available on arm64 machines that boot from iSCSI, such as Oracle Cloud Ampere bare metal. ([Flatcar#2516](https://github.com/flatcar/Flatcar/issues/2516))

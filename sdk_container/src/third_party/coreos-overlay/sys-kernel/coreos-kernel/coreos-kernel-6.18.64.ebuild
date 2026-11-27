@@ -117,15 +117,32 @@ src_compile() {
 	mkdir -p lib/modprobe.d/ || die
 	cp "${S}"/build/bootengine/lib/modprobe.d/* lib/modprobe.d/ || die
 	# Only include modules related to mounting /usr and for interacting with the emergency console
+	# and, for booting from an iSCSI volume that the firmware described in the iBFT, the NIC
+	# drivers of the machines that do that (Oracle Cloud bare metal: Broadcom and Mellanox);
+	# iscsi_tcp is in drivers/scsi and CONFIG_ISCSI_IBFT is built in
 	pushd "${S}/build/bootengine/usr/lib/modules/${KV_FULL}" || die
-	find kernel/drivers/{ata,block,hid,hv,input/serio,message/fusion,mmc,nvme,pci,scsi,usb} kernel/fs/{btrfs,overlayfs,squashfs} kernel/security/keys -name "*.ko.*" -printf "%f\0" | DRACUT_NO_XATTR=1 xargs --null "${BROOT}"/usr/lib/dracut/dracut-install --destrootdir "${S}"/build/minimal --kerneldir . --sysrootdir "${S}"/build/bootengine/ --firmwaredirs "${S}"/build/bootengine/usr/lib/firmware --module dm-verity dm-mod virtio_console || die
+	find kernel/drivers/{ata,block,hid,hv,input/serio,message/fusion,mmc,nvme,pci,scsi,usb} kernel/drivers/net/ethernet/{broadcom/bnxt,mellanox/mlx5} kernel/fs/{btrfs,overlayfs,squashfs} kernel/security/keys -name "*.ko.*" -printf "%f\0" | DRACUT_NO_XATTR=1 xargs --null "${BROOT}"/usr/lib/dracut/dracut-install --destrootdir "${S}"/build/minimal --kerneldir . --sysrootdir "${S}"/build/bootengine/ --firmwaredirs "${S}"/build/bootengine/usr/lib/firmware --module dm-verity dm-mod virtio_console || die
 	popd || die
 	# Double compression only makes the image bigger and slower
 	find . -name "*.ko.xz" -exec unxz {} + || die
 	depmod -a -b . "${KV_FULL}" || die
-	echo '$MODALIAS=.*	0:0 660 @/sbin/modprobe "$MODALIAS"' > ./etc/mdev.conf || die
+	echo '$MODALIAS=.*	0:0 660 @/sbin/modprobe -b "$MODALIAS"' > ./etc/mdev.conf || die
+	# The NIC drivers for the iBFT are only needed on a machine that boots from iSCSI: keep the
+	# coldplug (modprobe -b, here and in mdev.conf) from loading them on every machine that has
+	# such a NIC, which would cost boot time and skip the modprobe.d options of the real root.
+	# minimal-init loads the drivers listed here by name when it finds an iBFT.
+	printf '%s\n' bnxt_en mlx5_core > etc/ibft-modules || die
+	sed 's/^/blacklist /' etc/ibft-modules > lib/modprobe.d/ibft-nic-blacklist.conf || die
 	# We can't use busybox's modprobe because it doesn't support the globs in module.alias, breaking module loading
-	DRACUT_NO_XATTR=1 "${BROOT}"/usr/lib/dracut/dracut-install --destrootdir . --sysrootdir "${ESYSROOT}" --ldd /bin/veritysetup /bin/dmsetup /bin/busybox /sbin/modprobe || die
+	DRACUT_NO_XATTR=1 "${BROOT}"/usr/lib/dracut/dracut-install --destrootdir . --sysrootdir "${ESYSROOT}" --ldd /bin/veritysetup /bin/dmsetup /bin/busybox /sbin/modprobe /bin/iscsistart || die
+	# iscsistart logs in to the iSCSI target of the iBFT (see minimal-init in bootengine).
+	# It reads the session settings from here. I/O waits for up to 6000 seconds for a lost
+	# connection to come back instead of failing after 120, as long as the iSCSI root lives.
+	# (/usr/share/iscsi/iscsid.conf is a link to an empty placeholder in the board sysroot.)
+	mkdir -p etc/iscsi || die
+	sed 's/^node.session.timeo.replacement_timeout = .*/node.session.timeo.replacement_timeout = 6000/' \
+		"${ESYSROOT}"/etc/iscsi/iscsid.conf > etc/iscsi/iscsid.conf || die
+	grep -qx 'node.session.timeo.replacement_timeout = 6000' etc/iscsi/iscsid.conf || die
 	cp -a "${ESYSROOT}"/usr/bin/minimal-init ./init || die
 	# Make it easier to debug by not relying too much on the first commands
 	ln -s busybox ./bin/sh || die
